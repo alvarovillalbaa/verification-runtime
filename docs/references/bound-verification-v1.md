@@ -99,7 +99,7 @@ at both edges. Its whitespace set includes U+0085 and U+001C through
 U+001F and excludes U+FEFF. Lab checks these rules against its JavaScript
 scorers. Both require the complete evidence record and replay the Boolean
 and its fixed diagnostic before passing a marker to Open Evals.
-[Lab's verdict replay](../../../lab/experiments/provided_output_comparison/README.md#replay-deterministic-verdicts-before-scoring) · [Worked sliced example](../../../lab/experiments/sliced_model_comparison/README.md)
+Lab's verdict replay (local Lab record `experiments/provided_output_comparison/README.md`) · Worked sliced example (local Lab record `experiments/sliced_model_comparison/README.md`)
 
 ### Decimal tolerance
 
@@ -119,7 +119,7 @@ arithmetic and diagnostics. The bound envelope also records the opaque task,
 request ID and validity window. The original tolerance strings stay in the
 configuration hash, so `0.05` and `0.050` have the same comparison meaning
 and distinct configuration identities.
-[Decimal grammar](../specs/decimal-tolerance-v1.md) · [Distillation policy](../../../model-distillation/docs/references/bound-verification.md#require-a-decimal-tolerance-contrast)
+[Decimal grammar](../specs/decimal-tolerance-v1.md) · [Distillation policy](https://github.com/alvarovillalbaa/model-distillation/blob/main/docs/references/bound-verification.md#require-a-decimal-tolerance-contrast)
 
 ### Other checker versions
 

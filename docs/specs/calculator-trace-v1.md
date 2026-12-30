@@ -50,13 +50,13 @@ fsyncs a temporary sibling, then exclusively links it and removes the temporary
 on success/failure. Existing outputs remain unchanged.
 
 The [independent example](../../examples/calculator_trace.py) contrasts accepted
-steps and cancelling errors. [Lab's pre-main protocol](../../../lab/experiments/process_supervision/PROTOCOL-v1.md)
+steps and cancelling errors. Lab's pre-main protocol (local Lab record `experiments/process_supervision/PROTOCOL-v1.md`)
 owns the separate finite-policy learning comparison. Prior installed receipts
 retain their earlier five-module snapshot; new package/scientific acceptance
 must identify this complete candidate. This is not general symbolic math,
 a sandbox, language-model reasoning or an existing dataset-consumer migration.
 
-The later [A20 acceptance](../../../lab/docs/results/2026/11-17/process-supervision-study.md)
+The later A20 acceptance (local Lab record `docs/results/2026/11-17/process-supervision-study.md`)
 records 67 installed tests, the complete learning/source repeat/installed
 comparison, native model/byte readback and owned teardown. The first package
 harness failure and corrected v2 tool are preserved independently of this

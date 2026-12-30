@@ -11,7 +11,7 @@ byte-identical; broader adapters below remain planned.
 The later additive [calculator trace contract](calculator-trace-v1.md)
 executes four bounded integer operations and separates local step validity,
 complete process validity and final correctness. Its
-[A20 acceptance](../../../lab/docs/results/2026/11-17/process-supervision-study.md)
+A20 acceptance (local Lab record `docs/results/2026/11-17/process-supervision-study.md`)
 passes 67 installed component tests, actual independent consumers and the
 source/repeat/installed learning comparison. General symbolic math, code sandbox
 and other broader adapters remain planned; old contracts and metadata are unchanged.
@@ -100,8 +100,8 @@ The exact five-module producer snapshot passed an offline wheel build, fresh
 isolated native/CLI checks and 43 installed tests. Its JSON evidence was consumed
 by model-distillation in a separate environment with only the declared old
 three-module verification-runtime dependency. The canonical
-[Lab report](../../../lab/docs/results/2026/11-16/rl-installed-acceptance.md)
-and [receipt](../../../lab/docs/results/2026/11-16/rl-installed-acceptance-v1.json)
+Lab report (local Lab record `docs/results/2026/11-16/rl-installed-acceptance.md`)
+and receipt (local Lab record `docs/results/2026/11-16/rl-installed-acceptance-v1.json`)
 record five staged wheels, four fresh environments and 122 tests across all
 selected components. The approved storage exception covered that bounded local
 acceptance. Normal Git-URL resolution, publication and composition pin changes

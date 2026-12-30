@@ -51,7 +51,7 @@ The producer also preserves integer tokens exactly. An opaque task with
 integer `9007199254740993` keeps that number throughout verification.
 When a consumer assigns semantics to the task, its own number conversions
 must preserve the fields it intends to bind.
-[Consumer example and replay](../../../lab/docs/results/2026/11-21/bound-task-numeric-identity.md)
+Consumer example and replay (local Lab record `docs/results/2026/11-21/bound-task-numeric-identity.md`)
 
 ## Correctness has a scope
 

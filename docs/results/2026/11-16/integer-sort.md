@@ -47,8 +47,8 @@ Only source execution was checked at this stage. No wheel build, fresh install,
 dependency download, provider, GPU, network or code sandbox operation occurred.
 The initial Storage Guard failure deferred build/fresh-install acceptance.
 Later acceptance under an explicit task exception verified the locked local
-wheel and fresh isolated native/CLI execution. [Lab's report](../../../../../lab/docs/results/2026/11-16/rl-installed-acceptance.md)
-and [receipt](../../../../../lab/docs/results/2026/11-16/rl-installed-acceptance-v1.json)
+wheel and fresh isolated native/CLI execution. Lab's report (local Lab record `docs/results/2026/11-16/rl-installed-acceptance.md`)
+and receipt (local Lab record `docs/results/2026/11-16/rl-installed-acceptance-v1.json`)
 own that separate proof, including 43 installed runtime tests. It does not
 establish publication, pin changes or normal Git-URL dependency resolution.
 This is a bounded integer sorting verifier, not general algorithm correctness,

@@ -1,6 +1,10 @@
 # verification-runtime
 
-Last updated: 2026-11-17
+<!-- project-family:start -->
+> **Project family:** [AI Research Lab](https://github.com/alvarovillalbaa#ai-research-lab) · **Area:** Verification
+<!-- project-family:end -->
+
+Last updated: 2026-12-30
 
 Run objective verification independently of a training pipeline or evaluation platform.
 
@@ -11,10 +15,12 @@ and exact decimal tolerance comparison. Code sandbox,
 symbolic math, JSON Schema, environment-success and citation execution are planned
 adapters. This extraction does not claim those engines exist.
 
+[2027 implementation plan and acceptance tests](docs/roadmap/2027.md)
+
 The exact local candidate passed an offline wheel build, fresh isolated
 native/console checks and 43 installed tests. The canonical
-[Lab acceptance report](../lab/docs/results/2026/11-16/rl-installed-acceptance.md)
-and [receipt](../lab/docs/results/2026/11-16/rl-installed-acceptance-v1.json)
+Lab acceptance report (local Lab record `docs/results/2026/11-16/rl-installed-acceptance.md`)
+and receipt (local Lab record `docs/results/2026/11-16/rl-installed-acceptance-v1.json`)
 record five wheels, four fresh environments and 122 tests in total. The new
 producer contains five runtime modules; the separate consumer uses its declared
 old three-module runtime and accepts the producer's JSON evidence. Wheels were
@@ -24,11 +30,11 @@ Git-URL dependency resolution, publication or composition-pin update is claimed.
 The original strict JSON producer and sorting additions are retained as a
 source patch against the Verification Runtime base in the study lock. That base
 also supplies the consumer's three-module legacy dependency.
-[Retained producer source patch](docs/sources/verification-binding-v1.patch)
+[Retained producer source patch](docs/provenance/verification-binding-v1.patch)
 
 The later additive [calculator-trace adapter](docs/specs/calculator-trace-v1.md)
 checks bounded registered arithmetic, local steps and final answers separately.
-Its own [A20 result and acceptance](../lab/docs/results/2026/11-17/process-supervision-study.md)
+Its own A20 result and acceptance (local Lab record `docs/results/2026/11-17/process-supervision-study.md`)
 passed all 67 current component tests, independent API/CLI consumers, actual
 learning/source repeat/installed equality and model/byte readback. All owned
 roots are removed. Older receipts retain their earlier five-module scope.
@@ -148,8 +154,10 @@ policy. Model-distillation checks eligibility and binds results to its task and
 response before constructing data. Open Evals retains evaluator definitions,
 composition, scoring, runs and gates; an adapter can consume these results.
 
-[Specification](docs/specs/README.md) · [Source lineage](docs/sources/lineage.json)
+[Specification](docs/specs/README.md) · [Source lineage](docs/provenance/lineage.json)
 
 MIT covers authored code/docs. No sibling checkout, GPU, service, database or
 account is required. Input hashes provide binding, not signed execution
 attestation or proof that a caller-supplied result was produced by trusted code.
+
+[References](REFERENCES.md) · [Sources](SOURCES.md) · [Evidence limits](GAPS.md)

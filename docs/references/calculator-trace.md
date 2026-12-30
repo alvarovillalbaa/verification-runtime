@@ -24,7 +24,7 @@ can preserve canonical meaning while changing raw identity. These unsigned
 identities do not authenticate execution, impose freshness or prevent replay.
 The exact_match/v2 consumer is a separate contract and is not migrated here.
 
-[Lab's authored learning result](../../../lab/docs/results/2026/11-17/process-supervision-study.md)
+Lab's authored learning result (local Lab record `docs/results/2026/11-17/process-supervision-study.md`)
 compares actual outcome/process/mixed policy updates with frozen data and
 held-out compositions/lengths. The learner's reward mapping and interpretation
 belong to Lab. This checker performs only bounded registered integer operations,

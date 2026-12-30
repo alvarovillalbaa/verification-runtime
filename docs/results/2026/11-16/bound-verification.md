@@ -46,8 +46,8 @@ At that stage Storage Guard blocked builds/fresh installs, and no exception was
 assumed. Subsequent offline acceptance under an explicit task exception verified
 the locked five-module producer wheel, fresh isolated installation and an actual
 JSON handoff to a separate consumer with the declared old three-module runtime.
-[Lab's installed report](../../../../../lab/docs/results/2026/11-16/rl-installed-acceptance.md)
-and [receipt](../../../../../lab/docs/results/2026/11-16/rl-installed-acceptance-v1.json)
+Lab's installed report (local Lab record `docs/results/2026/11-16/rl-installed-acceptance.md`)
+and receipt (local Lab record `docs/results/2026/11-16/rl-installed-acceptance-v1.json`)
 own that evidence. Normal Git-URL resolution, publication, pin changes and
 authenticated execution are not established. Lab also owns the separate
 mutation/replay study; existing source locks and historical JSON receipts retain

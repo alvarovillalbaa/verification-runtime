@@ -44,9 +44,9 @@ with the existing explicit source path and a matching unittest filename pattern.
 
 The calculator subprocess follows the package imported by the test process.
 In a wheel test, it therefore uses the installed calculator even when the
-test files were copied out of the checkout. [Installed CLI verification](../../lab/docs/results/2026/11-21/dpo-scaled-gradient.md#verification)
+test files were copied out of the checkout. Installed CLI verification (local Lab record `docs/results/2026/11-21/dpo-scaled-gradient.md`)
 
-The later [A20 acceptance](../../lab/docs/results/2026/11-17/process-supervision-study.md)
+The later A20 acceptance (local Lab record `docs/results/2026/11-17/process-supervision-study.md`)
 passed all 67 current component tests in a fresh isolated installation, including
 the earlier quality tests. That separate receipt supplies installed proof for
 the exact six-module candidate; it does not implement the broader planned engines.
@@ -57,4 +57,4 @@ the exact six-module candidate; it does not implement the broader planned engine
 zero-reference, grammar and evidence-identity checks. The Lab integration
 uses T2 request files and exercises both CLI entry points, including rejected
 answers and invalid requests.
-[Worked example](../docs/references/theory.md#compare-decimals-at-an-exact-boundary) · [Lab CLI tests](../../lab/tests/integration/test_decimal_verification.py)
+[Worked example](../docs/references/theory.md#compare-decimals-at-an-exact-boundary) · Lab CLI tests (local Lab record `tests/integration/test_decimal_verification.py`)

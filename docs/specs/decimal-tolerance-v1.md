@@ -46,9 +46,9 @@ or rejected (exit 1) answers. Invalid request or I/O errors exit 2 with
 a diagnostic on stderr. Consumers choose units and tolerances before
 comparison. Evidence is unsigned and identifies the request used by the
 local verifier.
-[Lab fixture and acceptance](../../../lab/docs/results/2026/11-20/decimal-verification.md)
+Lab fixture and acceptance (local Lab record `docs/results/2026/11-20/decimal-verification.md`)
 
 For preference datasets, the [bound JSON envelope](../references/bound-verification-v1.md#decimal-tolerance)
 uses the same comparison with an opaque task and a request validity window.
 The consumer chooses the tolerance and can replay both teacher answers.
-[Numeric preference theory](../../../model-distillation/docs/references/theory.md#why-both-numeric-answers-need-verification)
+[Numeric preference theory](https://github.com/alvarovillalbaa/model-distillation/blob/main/docs/references/theory.md#why-both-numeric-answers-need-verification)
