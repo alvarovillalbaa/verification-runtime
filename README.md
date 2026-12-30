@@ -13,6 +13,8 @@ text verification with subject, candidate and reference identities. Code sandbox
 symbolic math, JSON Schema, environment-success and citation execution are planned
 adapters. This extraction does not claim those engines exist.
 
+[2027 implementation plan and acceptance tests](docs/roadmap/2027.md)
+
 ## Independent use
 
 ```sh
