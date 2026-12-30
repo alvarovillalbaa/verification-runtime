@@ -1,0 +1,5 @@
+{
+  "subject_id": "integer-sort-example",
+  "candidate": "[-2, -2, 0, 3]",
+  "input_json": "[3, -2, 0, -2]"
+}

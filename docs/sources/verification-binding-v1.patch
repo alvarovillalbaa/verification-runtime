@@ -1,0 +1,854 @@
+diff --git a/examples/bound-exact-match.json b/examples/bound-exact-match.json
+new file mode 100644
+--- /dev/null
++++ b/examples/bound-exact-match.json
+@@ -0,0 +1,15 @@
++{
++  "schema": "verification-request/v1",
++  "request_id": "bound-example-001",
++  "issued_at": 100,
++  "expires_at": 200,
++  "task": {
++    "id": "example-task",
++    "prompt": "Return four.",
++    "metadata": {"source": "authored-fixture", "difficulty": 0.25}
++  },
++  "candidate": " 4\n",
++  "reference": "4",
++  "checker": "exact_match/v2",
++  "configuration": {"normalization": "strip"}
++}
+diff --git a/src/verification_runtime/bound.py b/src/verification_runtime/bound.py
+new file mode 100644
+--- /dev/null
++++ b/src/verification_runtime/bound.py
+@@ -0,0 +1,211 @@
++"""Unsigned versioned verification requests and evidence over complete JSON inputs.
++
++This producer executes a registered exact-match checker. It does not authenticate
++the caller, choose consumer policy, or prevent replay across calls/processes.
++"""
++
++import argparse
++from hashlib import sha256
++import json
++import math
++from pathlib import Path
++import sys
++import time
++
++
++REQUEST_SCHEMA = "verification-request/v1"
++EVIDENCE_SCHEMA = "verification-evidence/v1"
++CHECKER = "exact_match/v2"
++MAX_REQUEST_BYTES = 65536
++MAX_REQUEST_ID_BYTES = 256
++MAX_JSON_DEPTH = 64
++REQUEST_KEYS = frozenset({
++    "schema", "request_id", "issued_at", "expires_at", "task", "candidate",
++    "reference", "checker", "configuration",
++})
++EVIDENCE_KEYS = frozenset({
++    "schema", "request_id", "request_sha256", "task_sha256", "candidate_sha256",
++    "reference_sha256", "checker", "configuration_sha256", "completed_at",
++    "accepted", "reason",
++})
++
++
++def _utf8(text):
++    if type(text) is not str:
++        raise ValueError("JSON text must be a native string")
++    try:
++        return text.encode("utf-8")
++    except UnicodeEncodeError as exc:
++        raise ValueError("JSON strings must be valid UTF-8") from exc
++
++
++def _validate_native(value, active, depth=0):
++    if depth > MAX_JSON_DEPTH:
++        raise ValueError("JSON nesting exceeds depth 64")
++    kind = type(value)
++    if kind is str:
++        _utf8(value)
++    elif value is None or kind in (bool, int):
++        return
++    elif kind is float:
++        if not math.isfinite(value):
++            raise ValueError("JSON numbers must be finite")
++    elif kind in (list, dict):
++        identity = id(value)
++        if identity in active:
++            raise ValueError("JSON containers must not contain cycles")
++        active.add(identity)
++        try:
++            if kind is dict:
++                for key, item in value.items():
++                    if type(key) is not str:
++                        raise ValueError("JSON object keys must be native strings")
++                    _utf8(key)
++                    _validate_native(item, active, depth + 1)
++            else:
++                for item in value:
++                    _validate_native(item, active, depth + 1)
++        finally:
++            active.remove(identity)
++    else:
++        raise ValueError("only native JSON value types are accepted")
++
++
++def canonical_json(value) -> str:
++    """Canonical Python JSON encoding after strict native-type/UTF-8 validation."""
++    try:
++        _validate_native(value, set())
++        return json.dumps(value, sort_keys=True, separators=(",", ":"),
++                          ensure_ascii=False, allow_nan=False)
++    except RecursionError as exc:
++        raise ValueError("JSON nesting exceeds the supported parser/encoder depth") from exc
++    except (OverflowError, TypeError) as exc:
++        raise ValueError("JSON value cannot be represented canonically") from exc
++
++
++def json_sha256(value) -> str:
++    """Hash the complete canonical JSON bytes, without semantic field selection."""
++    return sha256(_utf8(canonical_json(value))).hexdigest()
++
++
++def _unique_object(pairs):
++    value = {}
++    for key, item in pairs:
++        if key in value:
++            raise ValueError("duplicate JSON object key")
++        value[key] = item
++    return value
++
++
++def _reject_constant(_constant):
++    raise ValueError("nonfinite/nonstandard JSON numeric constants are invalid")
++
++
++def read_json(text: str):
++    """Parse bounded UTF-8 transport JSON, rejecting duplicate keys at all depths."""
++    if len(_utf8(text)) > MAX_REQUEST_BYTES:
++        raise ValueError("JSON transport exceeds 65536 UTF-8 bytes")
++    try:
++        value = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
++        _validate_native(value, set())
++        return value
++    except RecursionError as exc:
++        raise ValueError("JSON nesting exceeds the supported parser/encoder depth") from exc
++
++
++def validate_request(request) -> dict:
++    """Validate the complete wire schema and return a detached plain-JSON copy."""
++    if type(request) is not dict:
++        raise ValueError("request must be a native JSON object")
++    encoded = canonical_json(request)
++    if len(_utf8(encoded)) > MAX_REQUEST_BYTES:
++        raise ValueError("canonical request exceeds 65536 UTF-8 bytes")
++    result = read_json(encoded)
++    if set(result) != REQUEST_KEYS:
++        raise ValueError("request fields must match verification-request/v1 exactly")
++    if result["schema"] != REQUEST_SCHEMA:
++        raise ValueError("unsupported request schema")
++    request_id = result["request_id"]
++    if type(request_id) is not str or not request_id.strip() or len(_utf8(request_id)) > MAX_REQUEST_ID_BYTES:
++        raise ValueError("request_id must be a nonempty UTF-8 string of at most 256 bytes")
++    issued, expires = result["issued_at"], result["expires_at"]
++    if type(issued) is not int or issued < 0 or type(expires) is not int or expires <= issued:
++        raise ValueError("request timestamps require integer 0 <= issued_at < expires_at")
++    if type(result["task"]) is not dict or not result["task"]:
++        raise ValueError("task must be a nonempty JSON object")
++    if type(result["candidate"]) is not str or (result["reference"] is not None and type(result["reference"]) is not str):
++        raise ValueError("candidate and any reference must be native UTF-8 strings")
++    if result["checker"] != CHECKER:
++        raise ValueError("checker is not registered")
++    config = result["configuration"]
++    if type(config) is not dict or set(config) != {"normalization"} or config["normalization"] not in ("strip", "identity"):
++        raise ValueError("exact_match/v2 configuration requires only normalization=strip or identity")
++    return result
++
++
++def _execute_exact_match(candidate, reference, normalization):
++    if reference is None:
++        return False, "task has no expected answer"
++    accepted = (candidate.strip() == reference.strip()) if normalization == "strip" else candidate == reference
++    return accepted, "matched expected answer" if accepted else "did not match expected answer"
++
++
++def _completion_clock(request, completed):
++    if type(completed) is not int or not request["issued_at"] <= completed <= request["expires_at"]:
++        raise ValueError("completion time must be an integer within the request validity interval")
++    return completed
++
++
++def verify_request(request, *, completed_at=None) -> dict:
++    """Execute a fully bound request during its declared validity interval.
++
++    completed_at defaults to current integer wall-clock seconds. A supplied
++    timestamp is an explicit caller assertion, not trusted-time attestation.
++    Consumer acceptance must separately check its own policy and trusted clock.
++    """
++    request = validate_request(request)
++    completed = _completion_clock(request, int(time.time()) if completed_at is None else completed_at)
++    # Clock rejection precedes answer execution. No dynamic checker/code loading.
++    accepted, reason = _execute_exact_match(request["candidate"], request["reference"],
++                                           request["configuration"]["normalization"])
++    if completed_at is None:
++        completed = _completion_clock(request, int(time.time()))
++    evidence = {
++        "schema": EVIDENCE_SCHEMA,
++        "request_id": request["request_id"],
++        "request_sha256": json_sha256(request),
++        "task_sha256": json_sha256(request["task"]),
++        "candidate_sha256": sha256(_utf8(request["candidate"])).hexdigest(),
++        "reference_sha256": sha256(_utf8(request["reference"])).hexdigest() if request["reference"] is not None else None,
++        "checker": CHECKER,
++        "configuration_sha256": json_sha256(request["configuration"]),
++        "completed_at": completed,
++        "accepted": accepted,
++        "reason": reason,
++    }
++    return evidence
++
++
++def main(argv=None):
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--input", type=Path, required=True)
++    parser.add_argument("--output", type=Path, required=True)
++    parser.add_argument("--completed-at", type=int)
++    args = parser.parse_args(argv)
++    try:
++        with args.input.open("rb") as handle:
++            raw = handle.read(MAX_REQUEST_BYTES + 1)
++        if len(raw) > MAX_REQUEST_BYTES:
++            raise ValueError("input file exceeds 65536 bytes")
++        request = read_json(raw.decode("utf-8"))
++        evidence = verify_request(request, completed_at=args.completed_at)
++        with args.output.open("x", encoding="utf-8") as handle:
++            handle.write(canonical_json(evidence) + "\n")
++        return 0 if evidence["accepted"] else 1
++    except (OSError, ValueError, TypeError) as exc:
++        print(f"ERROR: {exc}", file=sys.stderr)
++        return 2
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/src/verification_runtime/sorting.py b/src/verification_runtime/sorting.py
+new file mode 100644
+--- /dev/null
++++ b/src/verification_runtime/sorting.py
+@@ -0,0 +1,115 @@
++"""Bounded integer sorting verification without executing candidate code.
++
++The result binds the raw output text and raw input-array JSON bytes. These
++identities do not attest execution, bind a full task/configuration, or choose
++the reward assigned by a consumer.
++"""
++
++import argparse
++from collections import Counter
++from dataclasses import asdict
++from hashlib import sha256
++import json
++from pathlib import Path
++import sys
++
++from .verification import VerificationResult
++
++
++VERIFIER = "integer_sort/v1"
++MAX_TEXT_BYTES = 8192
++MAX_ITEMS = 128
++MIN_INTEGER = -(2**63)
++MAX_INTEGER = 2**63 - 1
++INVALID_CANDIDATE_REASON = "candidate is not a bounded integer array"
++
++
++def _identity(text, field):
++    if not isinstance(text, str):
++        raise ValueError(f"{field} must be a UTF-8 string")
++    digest = sha256()
++    size = 0
++    try:
++        # An oversized candidate is still bound without allocating its entire
++        # encoded copy or attempting to parse an unbounded JSON document.
++        for start in range(0, len(text), 4096):
++            chunk = text[start:start + 4096].encode("utf-8")
++            digest.update(chunk)
++            size += len(chunk)
++    except UnicodeEncodeError as exc:
++        raise ValueError(f"{field} must be a UTF-8 string") from exc
++    return digest.hexdigest(), size
++
++
++def _reject_constant(_value):
++    raise ValueError("nonstandard numeric constants are invalid")
++
++
++def _integer_array(text):
++    try:
++        values = json.loads(text, parse_constant=_reject_constant)
++    except (ValueError, RecursionError) as exc:
++        raise ValueError("expected a bounded integer array") from exc
++    if type(values) is not list or len(values) > MAX_ITEMS:
++        raise ValueError("expected a bounded integer array")
++    if any(type(value) is not int or not MIN_INTEGER <= value <= MAX_INTEGER for value in values):
++        raise ValueError("expected signed 64-bit integers")
++    return values
++
++
++def verify_integer_sort(*, subject_id: str, candidate: str, input_json: str) -> VerificationResult:
++    """Require nondecreasing order and exact preservation of the input multiset.
++
++    Task/subject errors raise ValueError. A malformed, out-of-domain or oversized
++    textual candidate returns a bound rejection. Non-string/unencodable values
++    raise ValueError because no original UTF-8 identity exists for them.
++    """
++    if not isinstance(subject_id, str) or not subject_id.strip():
++        raise ValueError("subject_id must be a non-empty UTF-8 string")
++    _identity(subject_id, "subject_id")
++    if not isinstance(input_json, str) or len(input_json) > MAX_TEXT_BYTES:
++        raise ValueError("input_json must be a UTF-8 string of at most 8192 bytes")
++    reference_hash, input_size = _identity(input_json, "input_json")
++    if input_size > MAX_TEXT_BYTES:
++        raise ValueError("input_json must contain at most 8192 UTF-8 bytes")
++    source = _integer_array(input_json)
++    candidate_hash, candidate_size = _identity(candidate, "candidate")
++    accepted = False
++    reason = INVALID_CANDIDATE_REASON
++    if candidate_size <= MAX_TEXT_BYTES:
++        try:
++            output = _integer_array(candidate)
++        except ValueError:
++            pass
++        else:
++            if any(left > right for left, right in zip(output, output[1:])):
++                reason = "candidate is not in nondecreasing order"
++            elif Counter(output) != Counter(source):
++                reason = "candidate does not preserve the input multiset"
++            else:
++                accepted = True
++                reason = "sorted output preserves the input multiset"
++    return VerificationResult(subject_id=subject_id, candidate_sha256=candidate_hash,
++                              reference_sha256=reference_hash, accepted=accepted,
++                              verifier=VERIFIER, reason=reason)
++
++
++def main(argv=None):
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("request", type=Path)
++    args = parser.parse_args(argv)
++    try:
++        request = json.loads(args.request.read_text(encoding="utf-8"), parse_constant=_reject_constant)
++        if type(request) is not dict:
++            raise ValueError("request must be an object")
++        result = verify_integer_sort(subject_id=request["subject_id"], candidate=request["candidate"],
++                                     input_json=request["input_json"])
++        print(json.dumps(asdict(result), sort_keys=True, allow_nan=False))
++        return 0 if result.accepted else 1
++    except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
++        print(f"ERROR: {exc}", file=sys.stderr)
++        return 2
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/tests/adversarial/test_bound_requests.py b/tests/adversarial/test_bound_requests.py
+new file mode 100644
+--- /dev/null
++++ b/tests/adversarial/test_bound_requests.py
+@@ -0,0 +1,154 @@
++"""T2: malformed local transports, strict schema mutations and clock failures."""
++
++from contextlib import redirect_stderr
++from io import StringIO
++from pathlib import Path
++import tempfile
++import unittest
++from unittest.mock import patch
++
++from verification_runtime.bound import canonical_json, main, read_json, validate_request, verify_request
++
++
++def request():
++    return {"schema": "verification-request/v1", "request_id": "r1", "issued_at": 100,
++            "expires_at": 200, "task": {"id": "task"}, "candidate": "4", "reference": "4",
++            "checker": "exact_match/v2", "configuration": {"normalization": "strip"}}
++
++
++class BoundRequestRejectionTests(unittest.TestCase):
++    def test_unknown_and_missing_request_fields_are_rejected(self):
++        for field in request():
++            changed = request()
++            del changed[field]
++            with self.subTest(field=field):
++                with self.assertRaises(ValueError):
++                    validate_request(changed)
++        with self.assertRaises(ValueError):
++            validate_request({**request(), "ignored": True})
++
++    def test_schema_checker_and_configuration_require_exact_registered_contract(self):
++        variants = (
++            {**request(), "schema": "verification-request/v0"},
++            {**request(), "checker": "exact_match/v1"},
++            {**request(), "checker": "arbitrary-executable"},
++            {**request(), "configuration": {}},
++            {**request(), "configuration": {"normalization": "strip", "ignored": True}},
++            {**request(), "configuration": {"normalization": "casefold"}},
++            {**request(), "configuration": {"normalization": True}},
++            {**request(), "configuration": []},
++        )
++        for variant in variants:
++            with self.subTest(variant=variant):
++                with self.assertRaises(ValueError):
++                    verify_request(variant, completed_at=150)
++
++    def test_request_id_byte_bounds_and_task_shape(self):
++        for identifier in ("", " \t", None, True, "a" * 257, "é" * 129):
++            with self.subTest(identifier=repr(identifier)):
++                with self.assertRaises(ValueError):
++                    validate_request({**request(), "request_id": identifier})
++        self.assertEqual(validate_request({**request(), "request_id": "é" * 128})["request_id"], "é" * 128)
++        for task in ({}, [], None, "task"):
++            with self.assertRaises(ValueError):
++                validate_request({**request(), "task": task})
++
++    def test_timestamps_are_native_integers_with_positive_interval(self):
++        for issued, expires in ((True, 200), (100, True), (100.0, 200), (-1, 200), (100, 100), (100, 99)):
++            with self.assertRaises(ValueError):
++                validate_request({**request(), "issued_at": issued, "expires_at": expires})
++
++    def test_expired_or_future_completion_fails_before_checker_execution(self):
++        for completed in (99, 201, 150.0, True):
++            with patch("verification_runtime.bound._execute_exact_match", side_effect=AssertionError("checker executed")) as checker:
++                with self.assertRaises(ValueError):
++                    verify_request(request(), completed_at=completed)
++                checker.assert_not_called()
++
++    def test_default_clock_expiry_is_checked_before_and_after_execution(self):
++        with patch("verification_runtime.bound.time.time", return_value=201):
++            with patch("verification_runtime.bound._execute_exact_match") as checker:
++                with self.assertRaises(ValueError):
++                    verify_request(request())
++                checker.assert_not_called()
++        with patch("verification_runtime.bound.time.time", side_effect=(150, 201)):
++            with self.assertRaises(ValueError):
++                verify_request(request())
++
++    def test_duplicate_keys_are_rejected_at_every_json_object_depth(self):
++        for text in ('{"request_id":"one","request_id":"two"}', '{"task":{"id":1,"id":2}}',
++                     '{"configuration":{"normalization":"strip","normalization":"identity"}}',
++                     '{"a":1,"\\u0061":2}'):
++            with self.subTest(text=text):
++                with self.assertRaisesRegex(ValueError, "duplicate"):
++                    read_json(text)
++
++    def test_nonfinite_and_non_native_json_values_are_rejected(self):
++        class IntSubclass(int):
++            pass
++        for value in (float("nan"), float("inf"), float("-inf"), (1, 2), {1: "not a string key"}, object(), IntSubclass(1)):
++            with self.subTest(value=repr(value)):
++                with self.assertRaises(ValueError):
++                    canonical_json({"task_value": value})
++        for text in ("NaN", "Infinity", "-Infinity", "1e999", '{"nested":[NaN]}'):
++            with self.assertRaises(ValueError):
++                read_json(text)
++        for field in ("candidate", "reference"):
++            with self.assertRaises(ValueError):
++                validate_request({**request(), field: 4})
++
++    def test_invalid_utf8_cycles_and_excessive_nesting_fail_closed(self):
++        for value in ("\ud800", {"\ud800": 1}, {"nested": ["\ud800"]}):
++            with self.assertRaises(ValueError):
++                canonical_json(value)
++        circular = []
++        circular.append(circular)
++        with self.assertRaises(ValueError):
++            canonical_json(circular)
++        with self.assertRaises(ValueError):
++            read_json("[" * 2000 + "0" + "]" * 2000)
++
++    def test_canonical_request_and_transport_size_limits(self):
++        payload = request()
++        payload["candidate"] = ""
++        baseline = len(canonical_json(payload).encode())
++        payload["candidate"] = "x" * (65536 - baseline)
++        self.assertEqual(len(canonical_json(payload).encode()), 65536)
++        self.assertEqual(validate_request(payload), payload)
++        payload["candidate"] += "x"
++        with self.assertRaises(ValueError):
++            validate_request(payload)
++        with self.assertRaises(ValueError):
++            read_json(" " * 65537)
++
++    def test_depth_boundary_counts_values_but_not_object_keys(self):
++        value = "leaf"
++        for _ in range(64):
++            value = {"same-key": value}
++        self.assertEqual(read_json(canonical_json(value)), value)
++        with self.assertRaisesRegex(ValueError, "depth 64"):
++            canonical_json({"extra-level": value})
++        list_value = 0
++        for _ in range(64):
++            list_value = [list_value]
++        self.assertEqual(read_json(canonical_json(list_value)), list_value)
++        empty_container = {}
++        for _ in range(64):
++            empty_container = [empty_container]
++        self.assertEqual(read_json(canonical_json(empty_container)), empty_container)
++        with self.assertRaises(ValueError):
++            read_json("[" * 65 + "0" + "]" * 65)
++
++    def test_invalid_cli_input_creates_no_evidence_file(self):
++        with tempfile.TemporaryDirectory(prefix="bound-invalid-test-") as directory:
++            root = Path(directory)
++            source, destination = root / "input.json", root / "output.json"
++            for data in (b"{}", b"\xff", b" " * 65537, b'{"a":1,"a":2}'):
++                source.write_bytes(data)
++                with redirect_stderr(StringIO()):
++                    self.assertEqual(main(["--input", str(source), "--output", str(destination), "--completed-at", "150"]), 2)
++                self.assertFalse(destination.exists())
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/adversarial/test_sorting.py b/tests/adversarial/test_sorting.py
+new file mode 100644
+--- /dev/null
++++ b/tests/adversarial/test_sorting.py
+@@ -0,0 +1,64 @@
++"""T2: malformed local task/output records; candidate text is never executed."""
++
++from hashlib import sha256
++import unittest
++
++from verification_runtime.sorting import INVALID_CANDIDATE_REASON, verify_integer_sort
++
++
++class SortingRejectionTests(unittest.TestCase):
++    def test_bad_textual_candidates_fail_closed_with_fixed_reason(self):
++        invalid = (
++            "", "garbage", "[1,]", "{}", '"[1]"', "null", "1", "[[1]]",
++            "[true]", "[false]", "[1.0]", "[1e0]", "[NaN]", "[Infinity]", "[-Infinity]",
++            "[9223372036854775808]", "[-9223372036854775809]", '["1"]',
++            "[" * 2000 + "0" + "]" * 2000,
++            "[" + "1" * 5000 + "]",
++            "__import__('os').system('echo should-never-run')",
++        )
++        for candidate in invalid:
++            with self.subTest(candidate=candidate[:30]):
++                result = verify_integer_sort(subject_id="sort", candidate=candidate, input_json="[1]")
++                self.assertFalse(result.accepted)
++                self.assertEqual(result.reason, INVALID_CANDIDATE_REASON)
++                self.assertEqual(result.candidate_sha256, sha256(candidate.encode()).hexdigest())
++
++    def test_invalid_task_is_an_error_not_a_negative_label(self):
++        for source in ("", "{}", "null", "[true]", "[1.0]", "[NaN]", "[9223372036854775808]", "[" * 2000 + "0" + "]" * 2000):
++            with self.subTest(source=source[:30]):
++                with self.assertRaises(ValueError):
++                    verify_integer_sort(subject_id="sort", candidate="[1]", input_json=source)
++
++    def test_oversized_candidate_is_hashed_then_rejected_without_parsing(self):
++        candidate = "[]" + " " * 100000
++        result = verify_integer_sort(subject_id="sort", candidate=candidate, input_json="[]")
++        self.assertFalse(result.accepted)
++        self.assertEqual(result.reason, INVALID_CANDIDATE_REASON)
++        self.assertEqual(result.candidate_sha256, sha256(candidate.encode()).hexdigest())
++
++    def test_utf8_byte_size_is_not_character_count(self):
++        candidate = "é" * 4097
++        self.assertLess(len(candidate), 8192)
++        result = verify_integer_sort(subject_id="sort", candidate=candidate, input_json="[]")
++        self.assertFalse(result.accepted)
++        self.assertEqual(result.candidate_sha256, sha256(candidate.encode()).hexdigest())
++        with self.assertRaises(ValueError):
++            verify_integer_sort(subject_id="sort", candidate="[]", input_json=candidate)
++
++    def test_invalid_subject_and_unhashable_text_contract_are_errors(self):
++        for subject in ("", " \t", None, 1, "\ud800"):
++            with self.subTest(subject=repr(subject)):
++                with self.assertRaises(ValueError):
++                    verify_integer_sort(subject_id=subject, candidate="[]", input_json="[]")
++        for candidate in (None, [], True, "\ud800"):
++            with self.subTest(candidate=repr(candidate)):
++                with self.assertRaises(ValueError):
++                    verify_integer_sort(subject_id="sort", candidate=candidate, input_json="[]")
++        for source in (None, [], True, "\ud800"):
++            with self.subTest(source=repr(source)):
++                with self.assertRaises(ValueError):
++                    verify_integer_sort(subject_id="sort", candidate="[]", input_json=source)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/unit/test_bound.py b/tests/unit/test_bound.py
+new file mode 100644
+--- /dev/null
++++ b/tests/unit/test_bound.py
+@@ -0,0 +1,168 @@
++"""T2: authored JSON requests, fixture clocks and independent SHA references."""
++
++import copy
++from contextlib import redirect_stderr
++from hashlib import sha256
++from io import StringIO
++import json
++from pathlib import Path
++import tempfile
++import unittest
++from unittest.mock import patch
++
++from verification_runtime.bound import (
++    EVIDENCE_KEYS, canonical_json, json_sha256, main, read_json, validate_request,
++    verify_request,
++)
++
++
++def request():
++    return {"schema": "verification-request/v1", "request_id": "req-é-001", "issued_at": 100,
++            "expires_at": 200, "task": {"id": "task-1", "difficulty": 0.25,
++                                        "metadata": {"nested": [1, True, None, "é"]}},
++            "candidate": " 4\n", "reference": "4", "checker": "exact_match/v2",
++            "configuration": {"normalization": "strip"}}
++
++
++def independent_hash(value):
++    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
++                         allow_nan=False).encode("utf-8")
++    return sha256(encoded).hexdigest()
++
++
++class BoundVerificationTests(unittest.TestCase):
++    def test_canonical_native_json_has_exact_declared_representation(self):
++        value = {"é": [1, 2.0, True, None], "z": -0.0}
++        self.assertEqual(canonical_json(value), '{"z":-0.0,"é":[1,2.0,true,null]}')
++        self.assertEqual(json_sha256(value), independent_hash(value))
++        self.assertNotEqual(json_sha256(1), json_sha256(1.0))
++        self.assertNotEqual(json_sha256(0.0), json_sha256(-0.0))
++
++    def test_complete_evidence_schema_and_all_identity_fields(self):
++        payload = request()
++        result = verify_request(payload, completed_at=150)
++        self.assertEqual(set(result), EVIDENCE_KEYS)
++        self.assertEqual(result["schema"], "verification-evidence/v1")
++        self.assertIs(type(result["accepted"]), bool)
++        self.assertTrue(result["accepted"])
++        self.assertEqual(result["checker"], "exact_match/v2")
++        self.assertEqual(result["request_id"], payload["request_id"])
++        self.assertEqual(result["request_sha256"], independent_hash(payload))
++        self.assertEqual(result["task_sha256"], independent_hash(payload["task"]))
++        self.assertEqual(result["configuration_sha256"], independent_hash(payload["configuration"]))
++        self.assertEqual(result["candidate_sha256"], sha256(payload["candidate"].encode()).hexdigest())
++        self.assertEqual(result["reference_sha256"], sha256(payload["reference"].encode()).hexdigest())
++        self.assertEqual(result["completed_at"], 150)
++
++    def test_identity_and_strip_are_actual_different_execution_modes(self):
++        payload = request()
++        stripped = verify_request(payload, completed_at=150)
++        payload["configuration"]["normalization"] = "identity"
++        identity = verify_request(payload, completed_at=150)
++        self.assertTrue(stripped["accepted"])
++        self.assertFalse(identity["accepted"])
++        self.assertNotEqual(stripped["request_sha256"], identity["request_sha256"])
++        self.assertNotEqual(stripped["configuration_sha256"], identity["configuration_sha256"])
++        self.assertEqual(stripped["candidate_sha256"], identity["candidate_sha256"])
++
++    def test_missing_reference_is_a_bound_rejection(self):
++        payload = request()
++        payload["reference"] = None
++        result = verify_request(payload, completed_at=150)
++        self.assertFalse(result["accepted"])
++        self.assertIsNone(result["reference_sha256"])
++        self.assertEqual(result["reason"], "task has no expected answer")
++        self.assertEqual(result["request_sha256"], independent_hash(payload))
++
++    def test_empty_reference_is_distinct_from_missing_reference(self):
++        payload = request()
++        payload["candidate"], payload["reference"] = "", ""
++        result = verify_request(payload, completed_at=150)
++        self.assertTrue(result["accepted"])
++        self.assertEqual(result["reference_sha256"], sha256(b"").hexdigest())
++
++    def test_complete_task_metadata_is_bound_without_semantic_ownership(self):
++        payload = request()
++        original = verify_request(payload, completed_at=150)
++        for changed_task in (
++            {**payload["task"], "difficulty": 0.5},
++            {**payload["task"], "new_field": {"opaque": [1, 2.0]}},
++            {**payload["task"], "metadata": {"nested": [1, False, None, "é"]}},
++        ):
++            changed = verify_request({**payload, "task": changed_task}, completed_at=150)
++            self.assertTrue(changed["accepted"])
++            self.assertNotEqual(changed["task_sha256"], original["task_sha256"])
++            self.assertNotEqual(changed["request_sha256"], original["request_sha256"])
++        opaque = {**payload, "task": {"uninterpreted_future_field": [True, 0.5]}}
++        self.assertTrue(verify_request(opaque, completed_at=150)["accepted"])
++
++    def test_request_nonce_clocks_candidate_and_reference_all_change_full_binding(self):
++        payload = request()
++        original = verify_request(payload, completed_at=150)
++        variants = (
++            {**payload, "request_id": "another-nonce"},
++            {**payload, "issued_at": 101},
++            {**payload, "expires_at": 201},
++            {**payload, "candidate": "4"},
++            {**payload, "reference": " 4 "},
++        )
++        for changed in variants:
++            self.assertNotEqual(verify_request(changed, completed_at=150)["request_sha256"], original["request_sha256"])
++
++    def test_validation_returns_deep_detached_json_copy(self):
++        payload = request()
++        detached = validate_request(payload)
++        self.assertEqual(detached, payload)
++        self.assertIsNot(detached, payload)
++        self.assertIs(type(detached["task"]["difficulty"]), float)
++        payload["task"]["metadata"]["nested"].append("changed")
++        payload["configuration"]["normalization"] = "identity"
++        self.assertEqual(detached["task"]["metadata"]["nested"], [1, True, None, "é"])
++        self.assertEqual(detached["configuration"], {"normalization": "strip"})
++
++    def test_read_json_is_whitespace_independent_but_hashes_raw_embedded_text(self):
++        payload = request()
++        parsed = read_json(json.dumps(payload, indent=2, ensure_ascii=True))
++        self.assertEqual(parsed, payload)
++        self.assertEqual(json_sha256(parsed), independent_hash(payload))
++
++    def test_valid_completion_interval_is_inclusive(self):
++        for completed in (100, 150, 200):
++            self.assertEqual(verify_request(request(), completed_at=completed)["completed_at"], completed)
++
++    def test_default_completion_uses_current_integer_wall_clock(self):
++        with patch("verification_runtime.bound.time.time", side_effect=(149.75, 150.75)):
++            result = verify_request(request())
++        self.assertEqual(result["completed_at"], 150)
++
++    def test_runtime_does_not_claim_cross_call_replay_protection(self):
++        payload = request()
++        self.assertEqual(verify_request(payload, completed_at=150), verify_request(payload, completed_at=150))
++
++    def test_shared_json_subtrees_are_valid_without_cycles(self):
++        shared = {"v": [1.0]}
++        value = {"a": shared, "b": shared}
++        self.assertEqual(json_sha256(value), independent_hash(value))
++
++    def test_cli_append_only_output_and_exit_codes(self):
++        with tempfile.TemporaryDirectory(prefix="bound-verification-test-") as directory:
++            root = Path(directory)
++            source, destination = root / "request.json", root / "evidence.json"
++            source.write_text(json.dumps(request()), encoding="utf-8")
++            args = ["--input", str(source), "--output", str(destination), "--completed-at", "150"]
++            self.assertEqual(main(args), 0)
++            stored = destination.read_bytes()
++            self.assertTrue(read_json(stored.decode())["accepted"])
++            with redirect_stderr(StringIO()):
++                self.assertEqual(main(args), 2)
++            self.assertEqual(destination.read_bytes(), stored)
++            rejected = copy.deepcopy(request())
++            rejected["candidate"] = "5"
++            source.write_text(json.dumps(rejected), encoding="utf-8")
++            other = root / "rejected.json"
++            self.assertEqual(main(["--input", str(source), "--output", str(other), "--completed-at", "150"]), 1)
++            self.assertFalse(read_json(other.read_text())["accepted"])
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/unit/test_sorting.py b/tests/unit/test_sorting.py
+new file mode 100644
+--- /dev/null
++++ b/tests/unit/test_sorting.py
+@@ -0,0 +1,92 @@
++"""T2: bounded authored integer arrays and raw-byte identity references."""
++
++from contextlib import redirect_stderr, redirect_stdout
++from dataclasses import FrozenInstanceError
++from hashlib import sha256
++from io import StringIO
++import json
++import tempfile
++from pathlib import Path
++import unittest
++
++from verification_runtime.sorting import main, verify_integer_sort
++from verification_runtime.verification import VerificationResult
++
++
++class IntegerSortingTests(unittest.TestCase):
++    def test_duplicates_negatives_and_extreme_integers_preserved(self):
++        source = [3, -2, 0, -2, -(2**63), 2**63 - 1]
++        result = verify_integer_sort(subject_id="sort", candidate=json.dumps(sorted(source)), input_json=json.dumps(source))
++        self.assertTrue(result.accepted)
++        self.assertIsInstance(result, VerificationResult)
++        self.assertEqual(result.verifier, "integer_sort/v1")
++
++    def test_empty_input_and_singletons(self):
++        for values in ([], [0], [-1]):
++            result = verify_integer_sort(subject_id="sort", candidate=json.dumps(values), input_json=json.dumps(values))
++            self.assertTrue(result.accepted)
++
++    def test_empty_output_does_not_solve_nonempty_input(self):
++        result = verify_integer_sort(subject_id="sort", candidate="[]", input_json="[1]")
++        self.assertFalse(result.accepted)
++        self.assertEqual(result.reason, "candidate does not preserve the input multiset")
++
++    def test_order_is_required_even_for_a_permutation(self):
++        result = verify_integer_sort(subject_id="sort", candidate="[2,1]", input_json="[1,2]")
++        self.assertFalse(result.accepted)
++        self.assertEqual(result.reason, "candidate is not in nondecreasing order")
++
++    def test_sorted_different_multiset_is_rejected(self):
++        for candidate in ("[1]", "[1,2,2]", "[1,3]", "[1,1]"):
++            with self.subTest(candidate=candidate):
++                self.assertFalse(verify_integer_sort(subject_id="sort", candidate=candidate, input_json="[2,1]").accepted)
++
++    def test_original_utf8_identity_and_subject_are_preserved(self):
++        candidate, source = " \n[-1, 2]\t", "[ 2, -1 ]\n"
++        result = verify_integer_sort(subject_id=" sort-é ", candidate=candidate, input_json=source)
++        self.assertTrue(result.accepted)
++        self.assertEqual(result.subject_id, " sort-é ")
++        self.assertEqual(result.candidate_sha256, sha256(candidate.encode("utf-8")).hexdigest())
++        self.assertEqual(result.reference_sha256, sha256(source.encode("utf-8")).hexdigest())
++        self.assertNotEqual(result.candidate_sha256, result.reference_sha256)
++        with self.assertRaises(FrozenInstanceError):
++            result.accepted = False
++
++    def test_rejected_candidate_retains_raw_identities(self):
++        candidate, source = "[true]", "[1]"
++        result = verify_integer_sort(subject_id="sort", candidate=candidate, input_json=source)
++        self.assertFalse(result.accepted)
++        self.assertEqual(result.candidate_sha256, sha256(candidate.encode()).hexdigest())
++        self.assertEqual(result.reference_sha256, sha256(source.encode()).hexdigest())
++
++    def test_exact_text_byte_boundary_and_array_size_boundary(self):
++        source = "[]" + " " * 8190
++        self.assertTrue(verify_integer_sort(subject_id="sort", candidate=source, input_json=source).accepted)
++        with self.assertRaises(ValueError):
++            verify_integer_sort(subject_id="sort", candidate="[]", input_json=source + " ")
++        over = verify_integer_sort(subject_id="sort", candidate=source + " ", input_json="[]")
++        self.assertFalse(over.accepted)
++        self.assertEqual(over.candidate_sha256, sha256((source + " ").encode()).hexdigest())
++        values = json.dumps([0] * 128)
++        self.assertTrue(verify_integer_sort(subject_id="sort", candidate=values, input_json=values).accepted)
++        with self.assertRaises(ValueError):
++            verify_integer_sort(subject_id="sort", candidate=values, input_json=json.dumps([0] * 129))
++        self.assertFalse(verify_integer_sort(subject_id="sort", candidate=json.dumps([0] * 129), input_json=values).accepted)
++
++    def test_cli_exit_codes_and_json_result(self):
++        with tempfile.TemporaryDirectory(prefix="integer-sort-test-") as directory:
++            path = Path(directory) / "payload.json"
++            for candidate, source, status in (("[1,2]", "[2,1]", 0), ("[]", "[1]", 1), ("[]", "{}", 2)):
++                path.write_text(json.dumps({"subject_id": "sort", "candidate": candidate, "input_json": source}), encoding="utf-8")
++                stdout, stderr = StringIO(), StringIO()
++                with redirect_stdout(stdout), redirect_stderr(stderr):
++                    actual = main([str(path)])
++                self.assertEqual(actual, status)
++                if status < 2:
++                    self.assertEqual(json.loads(stdout.getvalue())["accepted"], status == 0)
++                else:
++                    self.assertTrue(stderr.getvalue().startswith("ERROR:"))
++
++
++if __name__ == "__main__":
++    unittest.main()

@@ -1,0 +1,20 @@
+{
+  "schema": "calculator-trace-input/v1",
+  "request_id": "cancelling-errors",
+  "initial": 0,
+  "program": [
+    {
+      "operation": "add",
+      "operand": 1
+    },
+    {
+      "operation": "add",
+      "operand": 1
+    }
+  ],
+  "states": [
+    0,
+    0,
+    2
+  ]
+}

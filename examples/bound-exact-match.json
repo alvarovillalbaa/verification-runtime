@@ -1,0 +1,15 @@
+{
+  "schema": "verification-request/v1",
+  "request_id": "bound-example-001",
+  "issued_at": 100,
+  "expires_at": 200,
+  "task": {
+    "id": "example-task",
+    "prompt": "Return four.",
+    "metadata": {"source": "authored-fixture", "difficulty": 0.25}
+  },
+  "candidate": " 4\n",
+  "reference": "4",
+  "checker": "exact_match/v2",
+  "configuration": {"normalization": "strip"}
+}
