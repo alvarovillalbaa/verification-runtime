@@ -31,8 +31,10 @@ policy. Model-distillation checks eligibility and binds results to its task and
 response before constructing data. Open Evals retains evaluator definitions,
 composition, scoring, runs and gates; an adapter can consume these results.
 
-[Specification](docs/specs/README.md) · [Source lineage](docs/sources/lineage.json)
+[Specification](docs/specs/README.md) · [Source lineage](docs/provenance/lineage.json)
 
 MIT covers authored code/docs. No sibling checkout, GPU, service, database or
 account is required. Input hashes provide binding, not signed execution
 attestation or proof that a caller-supplied result was produced by trusted code.
+
+[References](REFERENCES.md) · [Sources](SOURCES.md) · [Evidence limits](GAPS.md)
